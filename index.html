@@ -37,6 +37,7 @@
       -ms-user-select: none;
       user-select: none;
       -webkit-touch-callout: none;
+      overscroll-behavior-y: none;
     }
 
     /* ลายน้ำระบุตัวตนทับหน้าข้อสอบ */
@@ -458,46 +459,44 @@
         currentIndex: 0,
         leaveCount: 0,
         lastLeaveTimestamp: 0,
+        blurCheckTimeout: null,
+        lastTouchScrollAt: 0,
         endTimestampMs: 0,
         timerInterval: null,
         saveTimeout: null
       };
 
       // ======================================================================
-      // อ้างอิง Element ในหน้าเว็บ
+      // อ้างอิงองค์ประกอบบนหน้าเว็บ (DOM Elements)
       // ======================================================================
       const el = {
+        watermarkLayer: document.getElementById('watermarkLayer'),
         loadingOverlay: document.getElementById('loadingOverlay'),
         loadingText: document.getElementById('loadingText'),
         modalOverlay: document.getElementById('modalOverlay'),
         modalTitle: document.getElementById('modalTitle'),
         modalBody: document.getElementById('modalBody'),
         modalActions: document.getElementById('modalActions'),
-        watermarkLayer: document.getElementById('watermarkLayer'),
-        headerBannerWrapper: document.getElementById('headerBannerWrapper'),
-        headerImage: document.getElementById('headerImage'),
-
         examTopbar: document.getElementById('examTopbar'),
         topbarStudentInfo: document.getElementById('topbarStudentInfo'),
-        leaveCountDisplay: document.getElementById('leaveCountDisplay'),
         leaveBadge: document.getElementById('leaveBadge'),
+        leaveCountDisplay: document.getElementById('leaveCountDisplay'),
         timerBox: document.getElementById('timerBox'),
-
+        headerImage: document.getElementById('headerImage'),
         registerSection: document.getElementById('registerSection'),
-        registerCard: document.getElementById('registerCard'),
         examTitleDisplay: document.getElementById('examTitleDisplay'),
         examMetaDisplay: document.getElementById('examMetaDisplay'),
-        ruleDurationText: document.getElementById('ruleDurationText'),
         closedAlert: document.getElementById('closedAlert'),
         registerError: document.getElementById('registerError'),
+        registerCard: document.getElementById('registerCard'),
         fullName: document.getElementById('fullName'),
         className: document.getElementById('className'),
         studentNo: document.getElementById('studentNo'),
         passcodeGroup: document.getElementById('passcodeGroup'),
         passcode: document.getElementById('passcode'),
+        ruleDurationText: document.getElementById('ruleDurationText'),
         acceptRules: document.getElementById('acceptRules'),
         startBtn: document.getElementById('startBtn'),
-
         examSection: document.getElementById('examSection'),
         currentNoDisplay: document.getElementById('currentNoDisplay'),
         totalQuestionsDisplay: document.getElementById('totalQuestionsDisplay'),
@@ -509,7 +508,6 @@
         nextBtn: document.getElementById('nextBtn'),
         submitBtn: document.getElementById('submitBtn'),
         questionGrid: document.getElementById('questionGrid'),
-
         resultSection: document.getElementById('resultSection'),
         resultReasonText: document.getElementById('resultReasonText'),
         resultFullName: document.getElementById('resultFullName'),
@@ -519,10 +517,10 @@
       };
 
       // ======================================================================
-      // ฟังก์ชันช่วยจัดการ UI (Loading & Modal)
+      // ฟังก์ชันช่วยแสดงผล UI (Loading, Error, Modal, Fullscreen, Watermark)
       // ======================================================================
-      function showLoading(text) {
-        el.loadingText.textContent = text || 'กำลังดำเนินการ...';
+      function showLoading(message) {
+        el.loadingText.textContent = message || 'กำลังโหลดข้อมูล...';
         el.loadingOverlay.classList.remove('hidden');
       }
 
@@ -530,28 +528,41 @@
         el.loadingOverlay.classList.add('hidden');
       }
 
-      function showModal(title, htmlBody, buttons) {
-        el.modalTitle.textContent = title;
-        el.modalBody.innerHTML = htmlBody;
+      function showRegisterError(message) {
+        if (!message) {
+          el.registerError.textContent = '';
+          el.registerError.classList.add('hidden');
+          return;
+        }
+        el.registerError.textContent = message;
+        el.registerError.classList.remove('hidden');
+        el.registerError.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+
+      function closeModal() {
+        el.modalOverlay.classList.add('hidden');
+      }
+
+      function showModal(title, bodyHtml, actions) {
+        el.modalTitle.textContent = title || 'แจ้งเตือน';
+        el.modalBody.innerHTML = bodyHtml || '';
         el.modalActions.innerHTML = '';
 
-        (buttons || [{ text: 'ตกลง', className: 'btn-primary' }]).forEach(function (btnCfg) {
+        const btnStyleMap = {
+          'btn-primary': 'px-5 py-2.5 rounded-xl font-bold text-white bg-blue-700 hover:bg-blue-800 transition',
+          'btn-secondary': 'px-5 py-2.5 rounded-xl font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition',
+          'btn-danger': 'px-5 py-2.5 rounded-xl font-bold text-white bg-rose-600 hover:bg-rose-700 transition'
+        };
+
+        (actions || [{ text: 'ตกลง', className: 'btn-primary' }]).forEach(function (act) {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.textContent = btnCfg.text;
-
-          if (btnCfg.className === 'btn-danger') {
-            btn.className = 'px-5 py-2.5 rounded-xl font-bold text-white bg-rose-600 hover:bg-rose-700 transition';
-          } else if (btnCfg.className === 'btn-secondary') {
-            btn.className = 'px-5 py-2.5 rounded-xl font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition';
-          } else {
-            btn.className = 'px-5 py-2.5 rounded-xl font-bold text-white bg-blue-700 hover:bg-blue-800 transition';
-          }
-
+          btn.textContent = act.text || 'ตกลง';
+          btn.className = btnStyleMap[act.className] || btnStyleMap['btn-primary'];
           btn.addEventListener('click', function () {
             closeModal();
-            if (typeof btnCfg.onClick === 'function') {
-              btnCfg.onClick();
+            if (typeof act.onClick === 'function') {
+              act.onClick();
             }
           });
           el.modalActions.appendChild(btn);
@@ -560,36 +571,55 @@
         el.modalOverlay.classList.remove('hidden');
       }
 
-      function closeModal() {
-        el.modalOverlay.classList.add('hidden');
+      function tryEnterFullscreen() {
+        try {
+          const docEl = document.documentElement;
+          const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen || docEl.msRequestFullscreen;
+          if (req) {
+            const p = req.call(docEl);
+            if (p && typeof p.catch === 'function') {
+              p.catch(function () {});
+            }
+          }
+        } catch (e) {
+          // อุปกรณ์ไม่รองรับ Fullscreen ให้สอบต่อได้ตามปกติ
+        }
       }
 
-      function showRegisterError(msg) {
-        if (!msg) {
-          el.registerError.classList.add('hidden');
-          el.registerError.textContent = '';
-          return;
+      function renderWatermark(fullName, className, studentNo) {
+        el.watermarkLayer.innerHTML = '';
+        const text = fullName + ' • ' + className + ' เลขที่ ' + studentNo;
+        for (let i = 0; i < 21; i++) {
+          const div = document.createElement('div');
+          div.className = 'watermark-item';
+          div.textContent = text;
+          el.watermarkLayer.appendChild(div);
         }
-        el.registerError.textContent = msg;
-        el.registerError.classList.remove('hidden');
-        el.registerError.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.watermarkLayer.classList.remove('hidden');
+      }
+
+      function clearWatermark() {
+        el.watermarkLayer.innerHTML = '';
+        el.watermarkLayer.classList.add('hidden');
       }
 
       // ======================================================================
-      // จัดเก็บข้อมูลรอบสอบในเครื่อง (ป้องกันเข้าแทน & กู้คืนตอนเน็ตหลุด)
+      // จัดเก็บและกู้คืนรอบสอบในเครื่อง (รองรับเน็ตหลุดและป้องกันเข้าซ้ำจากเครื่องอื่น)
       // ======================================================================
       function getStorageKey(className, studentNo) {
-        return 'buddha_m6_exam_' + className + '_' + studentNo;
+        return 'buddha_exam_m6_' + String(className).trim() + '_' + String(studentNo).trim();
       }
 
-      function saveLocalSession(className, studentNo, token, answers) {
+      function saveLocalSession(className, studentNo, sessionToken, answers) {
         try {
-          localStorage.setItem(
-            getStorageKey(className, studentNo),
-            JSON.stringify({ sessionToken: token, answers: answers, updatedAt: Date.now() })
-          );
+          const key = getStorageKey(className, studentNo);
+          localStorage.setItem(key, JSON.stringify({
+            sessionToken: sessionToken,
+            answers: answers || {},
+            updatedAt: Date.now()
+          }));
         } catch (e) {
-          // ข้ามหากเบราว์เซอร์ปิด localStorage
+          // ข้ามหากเบราว์เซอร์ปิดการเก็บข้อมูล localStorage
         }
       }
 
@@ -606,74 +636,35 @@
         try {
           localStorage.removeItem(getStorageKey(className, studentNo));
         } catch (e) {
-          // ข้ามหากลบไม่ได้
+          // ข้ามข้อผิดพลาด
         }
       }
 
       // ======================================================================
-      // ลายน้ำระบุตัวตน (Watermark)
+      // นาฬิกาจับเวลาถอยหลัง (อ้างอิงเวลาสิ้นสุดจากเซิร์ฟเวอร์)
       // ======================================================================
-      function renderWatermark(fullName, className, studentNo) {
-        const label = fullName + ' • ' + className + ' เลขที่ ' + studentNo;
-        el.watermarkLayer.innerHTML = '';
-        for (let i = 0; i < 18; i++) {
-          const span = document.createElement('div');
-          span.className = 'watermark-item';
-          span.textContent = label;
-          el.watermarkLayer.appendChild(span);
-        }
-        el.watermarkLayer.classList.remove('hidden');
-      }
-
-      function clearWatermark() {
-        el.watermarkLayer.classList.add('hidden');
-        el.watermarkLayer.innerHTML = '';
-      }
-
-      // ======================================================================
-      // ขอเปิดเต็มจอ (หากไม่รองรับ ให้สอบต่อได้ตามปกติ)
-      // ======================================================================
-      function tryEnterFullscreen() {
-        try {
-          const docEl = document.documentElement;
-          if (docEl.requestFullscreen) {
-            docEl.requestFullscreen().catch(function () {});
-          } else if (docEl.webkitRequestFullscreen) {
-            docEl.webkitRequestFullscreen();
-          }
-        } catch (e) {
-          // อุปกรณ์ไม่รองรับเต็มจอ ให้สอบต่อได้ตามปกติ
-        }
-      }
-
-      // ======================================================================
-      // ระบบจับเวลา (อ้างอิงเวลาสิ้นสุดจากเซิร์ฟเวอร์)
-      // ======================================================================
-      function formatSeconds(sec) {
-        const safe = Math.max(0, Math.floor(sec));
-        const m = Math.floor(safe / 60);
-        const s = safe % 60;
-        return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+      function formatTime(totalSeconds) {
+        const safeSec = Math.max(0, Math.floor(totalSeconds));
+        const mins = Math.floor(safeSec / 60);
+        const secs = safeSec % 60;
+        return (mins < 10 ? '0' : '') + mins + ':' + (secs < 10 ? '0' : '') + secs;
       }
 
       function startTimer(remainingSeconds) {
         if (state.timerInterval) clearInterval(state.timerInterval);
-        state.endTimestampMs = Date.now() + (remainingSeconds * 1000);
+        state.endTimestampMs = Date.now() + (Math.max(0, remainingSeconds) * 1000);
 
         function tick() {
-          if (!state.examActive || state.isSubmitting) return;
           const leftSec = Math.max(0, Math.ceil((state.endTimestampMs - Date.now()) / 1000));
-          el.timerBox.textContent = formatSeconds(leftSec);
+          el.timerBox.textContent = formatTime(leftSec);
 
           if (leftSec <= 300) {
-            el.timerBox.classList.remove('bg-blue-600');
-            el.timerBox.classList.add('bg-rose-600');
+            el.timerBox.className = 'px-3.5 py-1.5 rounded-xl bg-rose-600 text-white font-bold text-base sm:text-lg tracking-wider tabular-nums shadow-sm animate-pulse';
           } else {
-            el.timerBox.classList.remove('bg-rose-600');
-            el.timerBox.classList.add('bg-blue-600');
+            el.timerBox.className = 'px-3.5 py-1.5 rounded-xl bg-blue-600 text-white font-bold text-base sm:text-lg tracking-wider tabular-nums shadow-sm';
           }
 
-          if (leftSec <= 0) {
+          if (leftSec <= 0 && state.examActive && !state.isSubmitting) {
             clearInterval(state.timerInterval);
             submitExamNow('หมดเวลา');
           }
@@ -685,7 +676,19 @@
 
       // ======================================================================
       // ระบบป้องกันการโกง: ตรวจจับการสลับแท็บ / ย่อหน้าจอ (ไม่นับซ้ำจากเหตุการณ์เดียว)
+      // ปรับปรุงให้รองรับ iPhone / iPad เพื่อไม่ให้การเลื่อนหน้าจอถูกนับผิดพลาด
       // ======================================================================
+      const isIOSDevice = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      const isMobileDevice = isIOSDevice || /Android|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+
+      // บันทึกเวลาล่าสุดที่มีการแตะหรือเลื่อนหน้าจอ เพื่อป้องกันการนับผิดพลาดบนมือถือ
+      ['touchstart', 'touchmove', 'scroll'].forEach(function (evtName) {
+        window.addEventListener(evtName, function () {
+          state.lastTouchScrollAt = Date.now();
+        }, { passive: true });
+      });
+
       function updateLeaveBadge() {
         el.leaveCountDisplay.textContent = String(state.leaveCount);
         if (state.leaveCount >= 2) {
@@ -696,7 +699,7 @@
       function handleScreenLeave() {
         if (!state.examActive || state.isSubmitting) return;
 
-        // ป้องกันการนับซ้ำเมื่อ visibilitychange และ blur ยิงพร้อมกันใน 1 เหตุการณ์
+        // ป้องกันการนับซ้ำเมื่อ visibilitychange และ blur/pagehide ยิงพร้อมกันใน 1 เหตุการณ์
         const now = Date.now();
         if (now - state.lastLeaveTimestamp < 1500) {
           return;
@@ -727,14 +730,50 @@
         }
       }
 
+      // ตรวจจับเมื่อสลับแท็บ ย่อแอป หรือล็อกหน้าจอ (แม่นยำทั้ง iPhone, Android และคอมพิวเตอร์)
       document.addEventListener('visibilitychange', function () {
         if (document.hidden) {
+          if (state.blurCheckTimeout) {
+            clearTimeout(state.blurCheckTimeout);
+            state.blurCheckTimeout = null;
+          }
           handleScreenLeave();
         }
       });
 
+      // เสริมการตรวจจับเมื่อออกจากหน้าเว็บ/สลับแอปบน iOS
+      window.addEventListener('pagehide', function () {
+        if (state.examActive && !state.isSubmitting) {
+          handleScreenLeave();
+        }
+      });
+
+      // ตรวจจับเมื่อคลิกออกไปหน้าต่างอื่น (ข้ามการใช้ blur เดี่ยวๆ บน iPhone/iPad เพราะจะลั่นตอนเลื่อนจอ)
       window.addEventListener('blur', function () {
-        handleScreenLeave();
+        if (!state.examActive || state.isSubmitting) return;
+        if (isIOSDevice) return;
+
+        // หากบนมือถือเพิ่งแตะหรือเลื่อนหน้าจอภายใน 1 วินาที ให้ข้ามเหตุการณ์ blur ชั่วคราว
+        if (isMobileDevice && (Date.now() - state.lastTouchScrollAt < 1000)) {
+          return;
+        }
+
+        if (state.blurCheckTimeout) clearTimeout(state.blurCheckTimeout);
+        state.blurCheckTimeout = setTimeout(function () {
+          state.blurCheckTimeout = null;
+          if (!state.examActive || state.isSubmitting) return;
+          if (!document.hasFocus()) {
+            handleScreenLeave();
+          }
+        }, 500);
+      });
+
+      // หากหน้าต่างกลับมาโฟกัสทันที ให้ยกเลิกการนับ blur ชั่วคราว
+      window.addEventListener('focus', function () {
+        if (state.blurCheckTimeout) {
+          clearTimeout(state.blurCheckTimeout);
+          state.blurCheckTimeout = null;
+        }
       });
 
       // ปิดคลิกขวา คัดลอก วาง ลากเลือก และปุ่มลัดขณะทำข้อสอบ
