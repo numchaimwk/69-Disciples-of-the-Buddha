@@ -558,10 +558,44 @@
         lastLeaveTimestamp: 0,
         blurCheckTimeout: null,
         lastTouchScrollAt: 0,
+        hiddenAt: 0,
+        hiddenTimeout: null,
+        hiddenCounted: false,
+        wakeLockSentinel: null,
         endTimestampMs: 0,
         timerInterval: null,
         saveTimeout: null
       };
+
+      // ======================================================================
+      // ระบบป้องกันหน้าจอดับอัตโนมัติระหว่างทำข้อสอบ (Screen Wake Lock API)
+      // ======================================================================
+      function requestWakeLock() {
+        if (!state.examActive || !('wakeLock' in navigator)) return;
+        try {
+          navigator.wakeLock.request('screen').then(function (sentinel) {
+            state.wakeLockSentinel = sentinel;
+            sentinel.addEventListener('release', function () {
+              state.wakeLockSentinel = null;
+            });
+          }).catch(function () {
+            // อุปกรณ์หรือเบราว์เซอร์ไม่อนุญาต ให้สอบต่อได้ตามปกติ
+          });
+        } catch (e) {
+          // ข้ามหากไม่รองรับ
+        }
+      }
+
+      function releaseWakeLock() {
+        if (state.wakeLockSentinel) {
+          try {
+            state.wakeLockSentinel.release();
+          } catch (e) {
+            // ข้ามข้อผิดพลาด
+          }
+          state.wakeLockSentinel = null;
+        }
+      }
 
       // ======================================================================
       // ฟังก์ชันจัดการหน้าจอโหลด ป๊อปอัป และข้อความแจ้งเตือน
@@ -889,25 +923,45 @@
       function setupAntiCheatListeners() {
         const ios = isIOSDevice();
 
-        // บันทึกเวลาล่าสุดที่มีการแตะหรือเลื่อนหน้าจอ เพื่อลดการนับผิดพลาดบนมือถือ
+        // บันทึกเวลาล่าสุดที่มีการแตะหรือเลื่อนหน้าจอ และช่วยเปิด Wake Lock ซ้ำหากหลุด
         function markScrolling() {
           state.lastTouchScrollAt = Date.now();
+          if (state.examActive && !state.wakeLockSentinel) {
+            requestWakeLock();
+          }
         }
         window.addEventListener('touchstart', markScrolling, { passive: true });
         window.addEventListener('touchmove', markScrolling, { passive: true });
         window.addEventListener('scroll', markScrolling, { passive: true });
 
-        // ตรวจจับการสลับแท็บหรือพับแอป (แม่นยำทั้ง iOS, Android และคอมพิวเตอร์)
+        // ตรวจจับการสลับแท็บหรือพับแอป พร้อมช่วงผ่อนผัน 3 วินาทีป้องกันกรณีหน้าจอดับหรือเผลอกดปุ่มล็อกสั้นๆ
         document.addEventListener('visibilitychange', function () {
-          if (document.hidden && state.examActive && !state.isSubmitting) {
-            recordScreenLeave();
-          }
-        });
+          if (!state.examActive || state.isSubmitting) return;
 
-        // รองรับกรณีปัดออกหรือปิดหน้าจอบน iOS Safari
-        window.addEventListener('pagehide', function () {
-          if (state.examActive && !state.isSubmitting) {
-            recordScreenLeave();
+          if (document.hidden) {
+            state.hiddenAt = Date.now();
+            state.hiddenCounted = false;
+            if (state.hiddenTimeout) clearTimeout(state.hiddenTimeout);
+            state.hiddenTimeout = setTimeout(function () {
+              if (document.hidden && state.examActive && !state.isSubmitting && !state.hiddenCounted) {
+                state.hiddenCounted = true;
+                recordScreenLeave();
+              }
+            }, 3500);
+          } else {
+            if (state.hiddenTimeout) {
+              clearTimeout(state.hiddenTimeout);
+              state.hiddenTimeout = null;
+            }
+            requestWakeLock();
+            if (state.hiddenAt > 0 && !state.hiddenCounted) {
+              const awayMs = Date.now() - state.hiddenAt;
+              if (awayMs >= 3000) {
+                state.hiddenCounted = true;
+                recordScreenLeave();
+              }
+            }
+            state.hiddenAt = 0;
           }
         });
 
@@ -1089,6 +1143,7 @@
 
             state.examActive = true;
             document.body.classList.add('exam-active');
+            requestWakeLock();
             el.registerSection.classList.add('hidden');
             el.examTopbar.classList.remove('hidden');
             el.examSection.classList.remove('hidden');
@@ -1154,6 +1209,7 @@
         callServerWithRetry(
           'submitExam',
           {
+            fullName: state.student.fullName,
             className: state.student.className,
             studentNo: state.student.studentNo,
             sessionToken: state.sessionToken,
@@ -1207,6 +1263,11 @@
       // ======================================================================
       function showResultScreen(result) {
         state.examActive = false;
+        releaseWakeLock();
+        if (state.hiddenTimeout) {
+          clearTimeout(state.hiddenTimeout);
+          state.hiddenTimeout = null;
+        }
         document.body.classList.remove('exam-active');
         clearWatermark();
 
